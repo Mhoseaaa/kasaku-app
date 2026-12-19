@@ -1,0 +1,328 @@
+package id.kasaku.app.domain.production
+
+import id.kasaku.app.domain.model.BookKind
+import id.kasaku.app.domain.model.HppPricePolicy
+import id.kasaku.app.domain.model.Material
+import id.kasaku.app.domain.model.MaterialKind
+import id.kasaku.app.domain.model.Order
+import id.kasaku.app.domain.model.PurchaseItem
+import id.kasaku.app.domain.model.RecipeItem
+import id.kasaku.app.domain.model.SaleVariant
+import id.kasaku.app.domain.model.Transaction
+import id.kasaku.app.domain.model.TxStatus
+import id.kasaku.app.domain.model.TxType
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HppAndStockCalculatorTest {
+
+    private val butter = Material(
+        id = "m-butter",
+        bookId = "b-biz",
+        name = "Butter",
+        kind = MaterialKind.INGREDIENT,
+        baseUnit = "gram",
+        aliases = listOf("mentega", "wisman"),
+        lowStockThreshold = 300.0,
+    )
+
+    private val box10 = Material(
+        id = "m-box10",
+        bookId = "b-biz",
+        name = "Box 10x10",
+        kind = MaterialKind.PACKAGING,
+        baseUnit = "pcs",
+        lowStockThreshold = 5.0,
+    )
+
+    private val tx1 = Transaction(
+        id = "tx-1",
+        type = TxType.EXPENSE,
+        status = TxStatus.CONFIRMED,
+        walletId = "w-biz",
+        bookId = "b-biz",
+        amount = 100_000L,
+        occurredAtMillis = 1_000L,
+    )
+
+    private val tx2 = Transaction(
+        id = "tx-2",
+        type = TxType.EXPENSE,
+        status = TxStatus.CONFIRMED,
+        walletId = "w-biz",
+        bookId = "b-biz",
+        amount = 120_000L,
+        occurredAtMillis = 2_000L,
+    )
+
+    private val txDraft = Transaction(
+        id = "tx-draft",
+        type = TxType.EXPENSE,
+        status = TxStatus.DRAFT,
+        walletId = "w-biz",
+        bookId = "b-biz",
+        amount = 999_000L,
+        occurredAtMillis = 3_000L,
+    )
+
+    @Test
+    fun unitPricePolicies_computeHighestLatestAverageAndDetectHike() {
+        val items = listOf(
+            PurchaseItem(
+                id = "pi-1",
+                transactionId = "tx-1",
+                materialId = "m-butter",
+                nameRaw = "Butter",
+                contentQty = 1000.0,
+                contentUnit = "gram",
+                price = 100_000L, // 100/g
+            ),
+            PurchaseItem(
+                id = "pi-2",
+                transactionId = "tx-2",
+                materialId = null,
+                nameRaw = "Mentega", // matches alias
+                contentQty = 1000.0,
+                contentUnit = "gram",
+                price = 120_000L, // 120/g (+20%)
+            ),
+            PurchaseItem(
+                id = "pi-draft",
+                transactionId = "tx-draft",
+                materialId = "m-butter",
+                nameRaw = "Butter",
+                contentQty = 100.0,
+                contentUnit = "gram",
+                price = 999_000L, // must be ignored (DRAFT)
+            ),
+        )
+
+        val highest = HppAndStockCalculator.computeMaterialUnitPrices(
+            materials = listOf(butter),
+            purchaseItems = items,
+            transactions = listOf(tx1, tx2, txDraft),
+            policy = HppPricePolicy.HIGHEST,
+        )["m-butter"]!!
+        assertEquals(120.0, highest.effectiveUnitPrice, 0.001)
+        assertEquals(120.0, highest.latestUnitPrice, 0.001)
+        assertEquals(100.0, highest.previousUnitPrice!!, 0.001)
+        assertEquals(110.0, highest.averageUnitPrice, 0.001)
+        assertTrue(highest.isPriceHike)
+        assertEquals(20.0, highest.changePercent!!, 0.01)
+
+        val average = HppAndStockCalculator.computeMaterialUnitPrices(
+            materials = listOf(butter),
+            purchaseItems = items,
+            transactions = listOf(tx1, tx2, txDraft),
+            policy = HppPricePolicy.AVERAGE,
+        )["m-butter"]!!
+        assertEquals(110.0, average.effectiveUnitPrice, 0.001)
+
+        val hikes = HppAndStockCalculator.computePriceHikes(
+            materials = listOf(butter),
+            priceByMaterial = mapOf("m-butter" to highest),
+        )
+        assertEquals(1, hikes.size)
+        assertEquals("Butter", hikes.first().material.name)
+    }
+
+    @Test
+    fun variantHpp_scalesBaseRecipeByPortionFactorAndIncludesVariantPackaging() {
+        val halfPan = SaleVariant(
+            id = "v-half",
+            bookId = "b-biz",
+            productId = "p-lapis",
+            name = "20x10x8 cm",
+            price = 175_000L,
+            portionFactor = 0.5,
+        )
+        val quarterPan = SaleVariant(
+            id = "v-quarter",
+            bookId = "b-biz",
+            productId = "p-lapis",
+            name = "10x10x8 cm",
+            price = 90_000L,
+            portionFactor = 0.25,
+        )
+        val tester = SaleVariant(
+            id = "v-tester",
+            bookId = "b-biz",
+            productId = "p-lapis",
+            name = "Tester",
+            price = 0L,
+            portionFactor = 0.0,
+        )
+
+        val recipes = listOf(
+            RecipeItem(
+                id = "r-butter",
+                bookId = "b-biz",
+                productId = "p-lapis",
+                variantId = null, // shared base recipe
+                materialId = "m-butter",
+                qtyPerBasePortion = 400.0, // 400g full pan -> 200g half, 100g quarter
+                unit = "gram",
+            ),
+            RecipeItem(
+                id = "r-box10",
+                bookId = "b-biz",
+                productId = "p-lapis",
+                variantId = "v-quarter", // only for 10x10x8
+                materialId = "m-box10",
+                qtyPerBasePortion = 1.0,
+                unit = "pcs",
+            ),
+        )
+
+        val prices = mapOf(
+            "m-butter" to MaterialPriceInfo("m-butter", 100.0, 100.0, null, 100.0, 100.0, 1, 1000L, null, false),
+            "m-box10" to MaterialPriceInfo("m-box10", 3_500.0, 3_500.0, null, 3_500.0, 3_500.0, 1, 1000L, null, false),
+        )
+        val materialsById = listOf(butter, box10).associateBy { it.id }
+
+        val halfResult = HppAndStockCalculator.computeVariantHpp(halfPan, recipes, materialsById, prices)
+        assertEquals(20_000L, halfResult.totalHpp)
+        assertEquals(155_000L, halfResult.grossMargin)
+        assertEquals(1, halfResult.lines.size)
+
+        val quarterResult = HppAndStockCalculator.computeVariantHpp(quarterPan, recipes, materialsById, prices)
+        assertEquals(13_500L, quarterResult.totalHpp) // 10_000 butter + 3_500 box
+        assertEquals(76_500L, quarterResult.grossMargin)
+        assertEquals(2, quarterResult.lines.size)
+
+        val testerResult = HppAndStockCalculator.computeVariantHpp(tester, recipes, materialsById, prices)
+        assertEquals(0L, testerResult.totalHpp)
+        assertTrue(testerResult.lines.isEmpty())
+    }
+
+    @Test
+    fun materialStocks_computesPurchasedMinusOrderConsumptionAndFlagsLowStock() {
+        val quarterPan = SaleVariant(
+            id = "v-quarter",
+            bookId = "b-biz",
+            productId = "p-lapis",
+            name = "10x10x8 cm",
+            price = 90_000L,
+            portionFactor = 0.25,
+        )
+        val items = listOf(
+            PurchaseItem(
+                id = "pi-b",
+                transactionId = "tx-1",
+                materialId = "m-butter",
+                nameRaw = "Butter",
+                contentQty = 500.0,
+                contentUnit = "gram",
+                price = 50_000L,
+            ),
+            PurchaseItem(
+                id = "pi-box",
+                transactionId = "tx-1",
+                materialId = "m-box10",
+                nameRaw = "Box 10x10",
+                contentQty = 10.0,
+                contentUnit = "pcs",
+                price = 35_000L,
+            ),
+        )
+        val recipes = listOf(
+            RecipeItem(
+                id = "r-butter",
+                bookId = "b-biz",
+                productId = "p-lapis",
+                variantId = null,
+                materialId = "m-butter",
+                qtyPerBasePortion = 400.0, // 100g per quarter pan
+                unit = "gram",
+            ),
+            RecipeItem(
+                id = "r-box10",
+                bookId = "b-biz",
+                productId = "p-lapis",
+                variantId = "v-quarter",
+                materialId = "m-box10",
+                qtyPerBasePortion = 1.0,
+                unit = "pcs",
+            ),
+        )
+        val orders = listOf(
+            Order(
+                id = "ord-1",
+                bookId = "b-biz",
+                occurredAtMillis = 1_500L,
+                buyer = "A",
+                variantId = "v-quarter",
+                qty = 3, // uses 300g butter, 3 boxes
+                unitPrice = 90_000L,
+            ),
+        )
+
+        val stocks = HppAndStockCalculator.computeMaterialStocks(
+            materials = listOf(butter, box10),
+            purchaseItems = items,
+            transactions = listOf(tx1),
+            orders = orders,
+            variants = listOf(quarterPan),
+            recipeItems = recipes,
+            priceByMaterial = emptyMap(),
+        ).associateBy { it.material.id }
+
+        val butterStock = stocks["m-butter"]
+        assertNotNull(butterStock)
+        assertEquals(500.0, butterStock!!.purchasedQty, 0.001)
+        assertEquals(300.0, butterStock.consumedQty, 0.001)
+        assertEquals(200.0, butterStock.remainingQty, 0.001)
+        assertTrue(butterStock.isLowStock) // 200 <= 300 threshold
+
+        val boxStock = stocks["m-box10"]!!
+        assertEquals(7.0, boxStock.remainingQty, 0.001)
+        assertFalse(boxStock.isLowStock) // 7 > 5 threshold
+    }
+
+    @Test
+    fun manualHighestUnitPrice_worksWithoutPurchasesAndActsAsMaxFloor() {
+        val flour = Material(
+            id = "m-flour",
+            bookId = "b-biz",
+            name = "Tepung",
+            kind = MaterialKind.INGREDIENT,
+            baseUnit = "gram",
+            manualHighestUnitPrice = 20.0,
+        )
+        // Zero purchases -> uses manual highest price directly
+        val noPurchase = HppAndStockCalculator.computeMaterialUnitPrices(
+            materials = listOf(flour),
+            purchaseItems = emptyList(),
+            transactions = emptyList(),
+            policy = HppPricePolicy.HIGHEST,
+        )["m-flour"]!!
+        assertEquals(20.0, noPurchase.effectiveUnitPrice, 0.001)
+        assertEquals(20.0, noPurchase.highestUnitPrice, 0.001)
+        assertEquals(0, noPurchase.sampleCount)
+
+        // Cheaper purchase (15/g) -> manual floor (20/g) wins for HIGHEST
+        val cheaper = HppAndStockCalculator.computeMaterialUnitPrices(
+            materials = listOf(flour),
+            purchaseItems = listOf(
+                PurchaseItem("pi-c", "tx-1", "m-flour", "Tepung", contentQty = 1000.0, contentUnit = "gram", price = 15_000L),
+            ),
+            transactions = listOf(tx1),
+            policy = HppPricePolicy.HIGHEST,
+        )["m-flour"]!!
+        assertEquals(20.0, cheaper.effectiveUnitPrice, 0.001)
+
+        // Pricier purchase (25/g) -> purchase (25/g) beats manual floor (20/g)
+        val pricier = HppAndStockCalculator.computeMaterialUnitPrices(
+            materials = listOf(flour),
+            purchaseItems = listOf(
+                PurchaseItem("pi-p", "tx-2", "m-flour", "Tepung", contentQty = 1000.0, contentUnit = "gram", price = 25_000L),
+            ),
+            transactions = listOf(tx2),
+            policy = HppPricePolicy.HIGHEST,
+        )["m-flour"]!!
+        assertEquals(25.0, pricier.effectiveUnitPrice, 0.001)
+    }
+}
