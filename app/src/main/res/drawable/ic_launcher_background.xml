@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Cream upper-left half -->
+    <path
+        android:fillColor="#FAF6EE"
+        android:pathData="M0,0 L108,0 L108,108 L0,108 Z" />
+    <!-- Yellow lower-right diagonal split -->
+    <path
+        android:fillColor="#FFD23F"
+        android:pathData="M108,22 L108,108 L22,108 Z" />
+    <!-- Memphis bold diagonal divider line -->
+    <path
+        android:strokeColor="#141414"
+        android:strokeWidth="2.5"
+        android:pathData="M108,22 L22,108" />
+</vector>
