@@ -1,0 +1,2088 @@
+package id.kasaku.app.ui.settings
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import id.kasaku.app.BuildConfig
+import id.kasaku.app.core.money.Rupiah
+import id.kasaku.app.data.local.NotificationLogEntity
+import id.kasaku.app.data.preferences.AppLanguage
+import id.kasaku.app.data.preferences.ThemeMode
+import id.kasaku.app.domain.ledger.DefaultLedgerCalculator
+import id.kasaku.app.domain.model.Book
+import id.kasaku.app.domain.model.BookKind
+import id.kasaku.app.domain.model.Category
+import id.kasaku.app.domain.model.Partner
+import id.kasaku.app.domain.model.SaleVariant
+import id.kasaku.app.domain.model.Wallet
+import id.kasaku.app.ingest.notification.DraftNotificationHelper
+import id.kasaku.app.ingest.notification.NotificationParserRegistry
+import id.kasaku.app.sync.KasakuAppsScriptTemplate
+import id.kasaku.app.ui.components.CategoryGlyph
+import id.kasaku.app.ui.components.IndonesianFormatters
+import id.kasaku.app.ui.components.MemphisAccordionCard
+import id.kasaku.app.ui.components.MemphisButton
+import id.kasaku.app.ui.components.MemphisCard
+import id.kasaku.app.ui.components.MemphisChip
+import id.kasaku.app.ui.components.MemphisIcon
+import id.kasaku.app.ui.components.MemphisMotionSpecs
+import id.kasaku.app.ui.components.MemphisProgressBar
+import id.kasaku.app.ui.components.MemphisSquiggle
+import id.kasaku.app.ui.components.MemphisSwipeActionRow
+import id.kasaku.app.ui.components.MemphisVectorIcon
+import id.kasaku.app.ui.components.memphisDestructiveInk
+import id.kasaku.app.ui.components.memphisTextFieldColors
+import id.kasaku.app.ui.components.rememberReducedMotion
+import id.kasaku.app.ui.theme.MemphisTheme
+import id.kasaku.app.update.UpdateDownloadState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.LocalDate
+
+private sealed interface PendingSettingsDelete {
+    val label: String
+
+    data class BookItem(val book: Book) : PendingSettingsDelete {
+        override val label: String get() = book.name
+    }
+
+    data class WalletItem(val wallet: Wallet) : PendingSettingsDelete {
+        override val label: String get() = wallet.name
+    }
+
+    data class PartnerItem(val partner: Partner) : PendingSettingsDelete {
+        override val label: String get() = partner.name
+    }
+
+    data class CategoryItem(val category: Category) : PendingSettingsDelete {
+        override val label: String get() = category.name
+    }
+
+    data class VariantItem(val variant: SaleVariant, override val label: String) : PendingSettingsDelete
+}
+
+@Composable
+fun SettingsScreen(
+    modifier: Modifier = Modifier,
+    onOpenOnboarding: () -> Unit = {},
+    viewModel: SettingsViewModel = hiltViewModel(),
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val strings = MemphisTheme.strings
+
+    var showBookDialog by remember { mutableStateOf<Pair<Boolean, Book?>>(false to null) }
+    var showWalletDialog by remember { mutableStateOf<Pair<Boolean, Wallet?>>(false to null) }
+    var showPartnersDialog by remember { mutableStateOf(false) }
+    var showCategoryDialog by remember { mutableStateOf<Pair<Boolean, Category?>>(false to null) }
+    var showVariantDialog by remember { mutableStateOf<Pair<Boolean, SaleVariant?>>(false to null) }
+    var showPresetConfirm by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<PendingSettingsDelete?>(null) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val json = viewModel.exportBackupJson()
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                        stream.write(json.toByteArray(Charsets.UTF_8))
+                    } ?: error(strings.settings.errorOpenDestFile)
+                }
+                viewModel.onExportSuccess()
+            } catch (e: Exception) {
+                viewModel.reportStatus(
+                    text = strings.settingsExportFailed(e.message ?: strings.settings.errorUnknownIo),
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    val restoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val json = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        stream.bufferedReader(Charsets.UTF_8).readText()
+                    } ?: error(strings.settings.errorReadFile)
+                }
+                viewModel.restoreBackupJson(json)
+            } catch (e: Exception) {
+                viewModel.reportStatus(
+                    text = strings.settingsReadJsonFailed(e.message ?: strings.settings.errorUnknownIo),
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    SettingsScreenContent(
+        uiState = uiState,
+        onSelectTheme = viewModel::setThemeMode,
+        onSelectLanguage = viewModel::setLanguage,
+        onSaveGemini = viewModel::saveGeminiSettings,
+        onClearGemini = viewModel::clearGeminiKey,
+        onTestGemini = viewModel::testGeminiConnection,
+        onRefreshGeminiModels = viewModel::refreshGeminiModels,
+        onToggleNotifCapture = viewModel::setNotifCaptureEnabled,
+        onToggleNotifPackage = viewModel::toggleNotifPackage,
+        onSimulateNotifications = {
+            viewModel.simulateSampleNotifications { created ->
+                created.forEach { DraftNotificationHelper.postDraftPrompt(context, it) }
+            }
+        },
+        onSaveUpdateUrl = viewModel::saveUpdateManifestUrl,
+        onCheckForUpdate = viewModel::checkForAppUpdate,
+        onDownloadUpdate = viewModel::downloadAppUpdate,
+        onInstallApk = { apkFile -> viewModel.installApk(context, apkFile) },
+        onSaveSheetsConfig = viewModel::saveSheetsConfig,
+        onSyncSheetsNow = viewModel::syncGoogleSheetsNow,
+        onImportLegacySheets = viewModel::importLegacySheetsNow,
+        onCopyAppsScript = {
+            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Kasaku Apps Script", KasakuAppsScriptTemplate.CODE_GS))
+            viewModel.reportStatus(strings.sheetsSync.scriptCopiedToast, isError = false)
+        },
+        onOpenOnboarding = onOpenOnboarding,
+        onExportBackup = {
+            val today = LocalDate.now(DefaultLedgerCalculator.JAKARTA_ZONE)
+            exportLauncher.launch("kasaku-backup-$today.json")
+        },
+        onRestoreBackup = {
+            restoreLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+        },
+        onRequestPreset = { showPresetConfirm = true },
+        onAddBook = { showBookDialog = true to null },
+        onEditBook = { showBookDialog = true to it },
+        onRequestDeleteBook = { pendingDelete = PendingSettingsDelete.BookItem(it) },
+        onAddWallet = { showWalletDialog = true to null },
+        onEditWallet = { showWalletDialog = true to it },
+        onRequestDeleteWallet = { pendingDelete = PendingSettingsDelete.WalletItem(it) },
+        onToggleWalletArchive = viewModel::toggleWalletArchive,
+        onManagePartners = { showPartnersDialog = true },
+        onRequestDeletePartner = { pendingDelete = PendingSettingsDelete.PartnerItem(it) },
+        onAddCategory = { showCategoryDialog = true to null },
+        onEditCategory = { showCategoryDialog = true to it },
+        onRequestDeleteCategory = { pendingDelete = PendingSettingsDelete.CategoryItem(it) },
+        onToggleCategoryArchive = viewModel::toggleCategoryArchive,
+        onAddVariant = { showVariantDialog = true to null },
+        onEditVariant = { showVariantDialog = true to it },
+        onRequestDeleteVariant = { variant, label ->
+            pendingDelete = PendingSettingsDelete.VariantItem(variant, label)
+        },
+        onDismissStatus = viewModel::clearStatusMessage,
+        modifier = modifier,
+    )
+
+    val deleteTarget = pendingDelete
+    if (deleteTarget != null) {
+        val dialogColors = MemphisTheme.colors
+        val destructiveInk = memphisDestructiveInk()
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(strings.settings.confirmDeleteTitle) },
+            text = {
+                Text("${deleteTarget.label}\n\n${strings.settings.confirmDeleteItemMessage}")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        when (deleteTarget) {
+                            is PendingSettingsDelete.BookItem -> viewModel.deleteBook(deleteTarget.book)
+                            is PendingSettingsDelete.WalletItem -> viewModel.deleteWallet(deleteTarget.wallet)
+                            is PendingSettingsDelete.PartnerItem -> viewModel.deletePartner(deleteTarget.partner)
+                            is PendingSettingsDelete.CategoryItem -> viewModel.deleteCategory(deleteTarget.category)
+                            is PendingSettingsDelete.VariantItem -> viewModel.deleteSaleVariant(deleteTarget.variant)
+                        }
+                        pendingDelete = null
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = destructiveInk),
+                ) {
+                    Text(strings.actionDelete, color = destructiveInk, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDelete = null },
+                    colors = ButtonDefaults.textButtonColors(contentColor = dialogColors.ink),
+                ) {
+                    Text(strings.actionCancel, color = dialogColors.ink)
+                }
+            },
+        )
+    }
+
+    if (showPresetConfirm) {
+        val dialogColors = MemphisTheme.colors
+        AlertDialog(
+            onDismissRequest = { showPresetConfirm = false },
+            title = { Text(strings.settings.presetConfirmTitle) },
+            text = { Text(strings.settings.presetConfirmBody) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showPresetConfirm = false
+                        viewModel.applyDemoBusinessPreset()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = dialogColors.ink),
+                ) {
+                    Text(strings.settings.presetConfirmAction, color = dialogColors.ink, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showPresetConfirm = false },
+                    colors = ButtonDefaults.textButtonColors(contentColor = dialogColors.ink),
+                ) {
+                    Text(strings.actionCancel, color = dialogColors.ink)
+                }
+            },
+        )
+    }
+
+    if (showBookDialog.first) {
+        BookEditDialog(
+            editing = showBookDialog.second,
+            onDismiss = { showBookDialog = false to null },
+            onSave = { name, kind ->
+                viewModel.saveBook(showBookDialog.second?.id, name, kind)
+                showBookDialog = false to null
+            },
+        )
+    }
+
+    if (showWalletDialog.first) {
+        WalletEditDialog(
+            editing = showWalletDialog.second,
+            books = uiState.books,
+            onDismiss = { showWalletDialog = false to null },
+            onSave = { bookId, name, bankLabel, openingBalance, openingDate, isArchived ->
+                viewModel.saveWallet(
+                    editingId = showWalletDialog.second?.id,
+                    bookId = bookId,
+                    name = name,
+                    bankLabel = bankLabel,
+                    openingBalance = openingBalance,
+                    openingDate = openingDate,
+                    isArchived = isArchived,
+                )
+                showWalletDialog = false to null
+            },
+        )
+    }
+
+    val bizBookIdForDialogs = uiState.businessBookId
+    if (showPartnersDialog && bizBookIdForDialogs != null) {
+        val bizPartners = uiState.partners.filter { it.bookId == bizBookIdForDialogs }
+        PartnersManagerDialog(
+            existingPartners = bizPartners,
+            newIdGenerator = viewModel::newDraftId,
+            onDismiss = { showPartnersDialog = false },
+            onSave = { drafts ->
+                val error = viewModel.savePartners(bizBookIdForDialogs, drafts)
+                if (error == null) {
+                    showPartnersDialog = false
+                }
+                error
+            },
+        )
+    }
+
+    if (showCategoryDialog.first) {
+        CategoryEditDialog(
+            editing = showCategoryDialog.second,
+            onDismiss = { showCategoryDialog = false to null },
+            onSave = { bookKind, name, iconKey, colorKey, isArchived ->
+                viewModel.saveCategory(
+                    editingId = showCategoryDialog.second?.id,
+                    bookKind = bookKind,
+                    name = name,
+                    iconKey = iconKey,
+                    colorKey = colorKey,
+                    isArchived = isArchived,
+                )
+                showCategoryDialog = false to null
+            },
+        )
+    }
+
+    if (showVariantDialog.first && bizBookIdForDialogs != null) {
+        SaleVariantEditDialog(
+            editing = showVariantDialog.second,
+            products = uiState.products.filter { it.bookId == bizBookIdForDialogs },
+            onDismiss = { showVariantDialog = false to null },
+            onSave = { productName, variantName, price, portionFactor ->
+                viewModel.saveSaleVariant(
+                    editingId = showVariantDialog.second?.id,
+                    bookId = bizBookIdForDialogs,
+                    productName = productName,
+                    variantName = variantName,
+                    price = price,
+                    portionFactor = portionFactor,
+                )
+                showVariantDialog = false to null
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsScreenContent(
+    uiState: SettingsUiState,
+    onSelectTheme: (ThemeMode) -> Unit,
+    onSelectLanguage: (AppLanguage) -> Unit,
+    onSaveGemini: (String, String) -> Unit = { _, _ -> },
+    onClearGemini: () -> Unit = {},
+    onTestGemini: (String, String) -> Unit = { _, _ -> },
+    onRefreshGeminiModels: (String) -> Unit = {},
+    onToggleNotifCapture: (Boolean) -> Unit = {},
+    onToggleNotifPackage: (String) -> Unit = {},
+    onSimulateNotifications: () -> Unit = {},
+    onSaveUpdateUrl: (String) -> Unit = {},
+    onCheckForUpdate: (String?) -> Unit = {},
+    onDownloadUpdate: () -> Unit = {},
+    onInstallApk: (File) -> Unit = {},
+    onSaveSheetsConfig: (String, String, String) -> Unit = { _, _, _ -> },
+    onSyncSheetsNow: (String?, String?) -> Unit = { _, _ -> },
+    onImportLegacySheets: (String?, String?, String?) -> Unit = { _, _, _ -> },
+    onCopyAppsScript: () -> Unit = {},
+    onOpenOnboarding: () -> Unit = {},
+    onExportBackup: () -> Unit,
+    onRestoreBackup: () -> Unit,
+    onRequestPreset: () -> Unit,
+    onAddBook: () -> Unit,
+    onEditBook: (Book) -> Unit,
+    onRequestDeleteBook: (Book) -> Unit = {},
+    onAddWallet: () -> Unit,
+    onEditWallet: (Wallet) -> Unit,
+    onRequestDeleteWallet: (Wallet) -> Unit = {},
+    onToggleWalletArchive: (Wallet) -> Unit = {},
+    onManagePartners: () -> Unit,
+    onRequestDeletePartner: (Partner) -> Unit = {},
+    onAddCategory: () -> Unit,
+    onEditCategory: (Category) -> Unit,
+    onRequestDeleteCategory: (Category) -> Unit = {},
+    onToggleCategoryArchive: (Category) -> Unit = {},
+    onAddVariant: () -> Unit,
+    onEditVariant: (SaleVariant) -> Unit,
+    onRequestDeleteVariant: (SaleVariant, String) -> Unit = { _, _ -> },
+    onDismissStatus: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MemphisTheme.colors
+    val strings = MemphisTheme.strings
+    val reducedMotion = rememberReducedMotion()
+    val booksById = remember(uiState.books) { uiState.books.associateBy { it.id } }
+    val productsById = remember(uiState.products) { uiState.products.associateBy { it.id } }
+    var expandedSections by remember { mutableStateOf(emptySet<String>()) }
+    var displayedStatus by remember { mutableStateOf<SettingsStatusMessage?>(null) }
+    LaunchedEffect(uiState.statusMessage) {
+        val current = uiState.statusMessage
+        if (current != null) {
+            displayedStatus = current
+            delay(3000L)
+            onDismissStatus()
+        }
+    }
+    fun isExpanded(key: String): Boolean = key in expandedSections
+    fun toggleSection(key: String) {
+        expandedSections = if (key in expandedSections) {
+            expandedSections - key
+        } else {
+            expandedSections + key
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 12.dp,
+                bottom = 128.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+        item(key = "settings_header") {
+            val isId = uiState.language == AppLanguage.ID
+            val nextTheme = when (uiState.themeMode) {
+                ThemeMode.DARK -> ThemeMode.LIGHT
+                ThemeMode.LIGHT -> ThemeMode.SYSTEM
+                ThemeMode.SYSTEM -> ThemeMode.DARK
+            }
+            val themeLabel = when (uiState.themeMode) {
+                ThemeMode.SYSTEM -> "AUTO"
+                ThemeMode.LIGHT -> if (isId) "TERANG" else "LIGHT"
+                ThemeMode.DARK -> if (isId) "GELAP" else "DARK"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "KASAKU",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = colors.mutedInk,
+                    )
+                    Text(
+                        text = strings.settings.title,
+                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = colors.ink,
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(colors.surfaceElevated)
+                            .border(1.5.dp, colors.border, RoundedCornerShape(50))
+                            .clickable { onSelectTheme(nextTheme) }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = themeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = colors.ink,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(colors.surfaceElevated)
+                            .border(1.5.dp, colors.border, RoundedCornerShape(50))
+                            .padding(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        listOf(AppLanguage.ID, AppLanguage.EN).forEach { lang ->
+                            val selected = uiState.language == lang
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (selected) colors.teal else colors.surfaceElevated)
+                                    .clickable { onSelectLanguage(lang) }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = lang.name,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = if (selected) colors.onMemphisAccent else colors.mutedInk,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 1: Manage (2x2 Bento Grid + Full-width Categories) — most useful daily tools at TOP
+        item(key = "settings_section_manage") {
+            val isId = uiState.language == AppLanguage.ID
+            val bizPartners = uiState.businessBookId?.let { bid ->
+                uiState.partners.filter { it.bookId == bid }
+            }.orEmpty()
+            val bizVariants = uiState.businessBookId?.let { bid ->
+                uiState.saleVariants.filter { it.bookId == bid }
+            }.orEmpty()
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (isId) "Kelola" else "Manage",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = colors.ink,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SettingsBentoTile(
+                        title = if (isId) "Buku" else "Books",
+                        badge = "${uiState.books.size} ${if (isId) "aktif" else "active"}",
+                        icon = MemphisIcon.Home,
+                        accentColor = colors.yellow,
+                        isExpanded = isExpanded("books"),
+                        onClick = { toggleSection("books") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SettingsBentoTile(
+                        title = if (isId) "Dompet" else "Wallets",
+                        badge = "${uiState.wallets.size} ${if (isId) "akun" else "accounts"}",
+                        icon = MemphisIcon.Wallet,
+                        accentColor = colors.teal,
+                        isExpanded = isExpanded("wallets"),
+                        onClick = { toggleSection("wallets") },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (uiState.businessBookId != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SettingsBentoTile(
+                            title = if (isId) "Mitra" else "Partners",
+                            badge = "${bizPartners.size} ${if (isId) "mitra" else "partners"}",
+                            icon = MemphisIcon.Ops,
+                            accentColor = colors.periwinkle,
+                            isExpanded = isExpanded("partners"),
+                            onClick = { toggleSection("partners") },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SettingsBentoTile(
+                            title = if (isId) "Varian Jual" else "Sales Variants",
+                            badge = "${bizVariants.size} ${if (isId) "varian" else "variants"}",
+                            icon = MemphisIcon.Sales,
+                            accentColor = colors.coral,
+                            isExpanded = isExpanded("variants"),
+                            onClick = { toggleSection("variants") },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Expanded panel for Books
+        if (isExpanded("books")) {
+            item(key = "settings_books") {
+                SettingsCrudAccordion(
+                    title = strings.settingsBooksSection(uiState.books.size),
+                    accentColor = colors.yellow,
+                    expanded = true,
+                    onToggle = { toggleSection("books") },
+                    onAddClick = onAddBook,
+                    swipeHint = strings.settings.swipeHintDeleteOnly,
+                ) {
+                    uiState.books.sortedByDescending { it.createdAt }.forEach { book ->
+                        MemphisSwipeActionRow(
+                            onDelete = { onRequestDeleteBook(book) },
+                            deleteLabel = strings.settings.swipeDeleteLabel,
+                        ) {
+                            SettingsItemRow(
+                                title = book.name,
+                                subtitle = if (book.kind == BookKind.BUSINESS) strings.bookBusiness else strings.bookPersonal,
+                                onClick = { onEditBook(book) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Expanded panel for Wallets
+        if (isExpanded("wallets")) {
+            item(key = "settings_wallets") {
+                SettingsCrudAccordion(
+                    title = strings.settingsWalletsSection(uiState.wallets.size),
+                    accentColor = colors.teal,
+                    expanded = true,
+                    onToggle = { toggleSection("wallets") },
+                    onAddClick = onAddWallet,
+                    addEnabled = uiState.books.isNotEmpty(),
+                    swipeHint = strings.settings.swipeHintDeleteOrArchive,
+                ) {
+                    uiState.wallets.sortedByDescending { it.createdAt }.forEach { wallet ->
+                        val bookName = booksById[wallet.bookId]?.name ?: strings.bookDefaultName
+                        MemphisSwipeActionRow(
+                            onDelete = { onRequestDeleteWallet(wallet) },
+                            deleteLabel = strings.settings.swipeDeleteLabel,
+                            onToggleArchive = { onToggleWalletArchive(wallet) },
+                            archiveLabel = if (wallet.isArchived) {
+                                strings.settings.swipeActivateLabel
+                            } else {
+                                strings.settings.swipeArchiveLabel
+                            },
+                            isArchived = wallet.isArchived,
+                        ) {
+                            SettingsItemRow(
+                                title = wallet.name,
+                                subtitle = strings.settingsWalletSubtitle(
+                                    bookName = bookName,
+                                    openingBalance = Rupiah.format(wallet.openingBalance),
+                                    openingDate = IndonesianFormatters.formatDate(wallet.openingDate, strings.language),
+                                    isArchived = wallet.isArchived,
+                                ),
+                                onClick = { onEditWallet(wallet) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Expanded panel for Partners
+        if (uiState.businessBookId != null && isExpanded("partners")) {
+            val bizPartners = uiState.partners.filter { it.bookId == uiState.businessBookId }
+            item(key = "settings_partners") {
+                MemphisAccordionCard(
+                    title = strings.settingsPartnersSection(bizPartners.size),
+                    subtitle = strings.settings.partnersSubtitle,
+                    accentStripeColor = colors.periwinkle,
+                    expanded = true,
+                    onToggle = { toggleSection("partners") },
+                    headerTrailing = {
+                        MemphisChip(
+                            selected = true,
+                            onClick = onManagePartners,
+                            label = strings.actionManage,
+                            selectedColor = colors.yellow,
+                        )
+                    },
+                ) {
+                    Text(
+                        text = strings.settings.swipeHintDeleteOnly,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.mutedInk,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    if (bizPartners.isEmpty()) {
+                        Text(
+                            text = strings.settings.noPartnersYet,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedInk,
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            bizPartners.forEach { partner ->
+                                MemphisSwipeActionRow(
+                                    onDelete = { onRequestDeletePartner(partner) },
+                                    deleteLabel = strings.settings.swipeDeleteLabel,
+                                ) {
+                                    SettingsItemRow(
+                                        title = if (partner.isSelf) {
+                                            "${partner.name} ${strings.settings.partnerSelfSuffix}"
+                                        } else {
+                                            partner.name
+                                        },
+                                        subtitle = strings.settingsPartnerSubtitle(
+                                            percent = partner.shareBps / 100,
+                                            openingCapital = Rupiah.format(partner.openingCapital),
+                                        ),
+                                        onClick = onManagePartners,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Expanded panel for Sale Variants (clean layout without middle dots)
+        if (uiState.businessBookId != null && isExpanded("variants")) {
+            val bizVariants = uiState.saleVariants
+                .filter { it.bookId == uiState.businessBookId }
+                .sortedByDescending { it.createdAt }
+            item(key = "settings_variants") {
+                SettingsCrudAccordion(
+                    title = strings.settingsVariantsSection(bizVariants.size),
+                    accentColor = colors.coral,
+                    expanded = true,
+                    onToggle = { toggleSection("variants") },
+                    onAddClick = onAddVariant,
+                    swipeHint = strings.settings.swipeHintDeleteOnly,
+                ) {
+                    if (bizVariants.isEmpty()) {
+                        Text(
+                            text = strings.settings.noVariants,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedInk,
+                        )
+                    } else {
+                        bizVariants.forEach { variant ->
+                            val productName = productsById[variant.productId]?.name ?: strings.settings.productFallback
+                            val deleteLabel = "$productName - ${variant.name}"
+                            MemphisSwipeActionRow(
+                                onDelete = { onRequestDeleteVariant(variant, deleteLabel) },
+                                deleteLabel = strings.settings.swipeDeleteLabel,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 56.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.surfaceElevated)
+                                        .border(1.5.dp, colors.border, RoundedCornerShape(12.dp))
+                                        .clickable { onEditVariant(variant) }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = variant.name,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(colors.yellow.copy(alpha = 0.22f))
+                                                    .border(1.dp, colors.border, RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    text = productName,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = colors.ink,
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(colors.periwinkle.copy(alpha = 0.22f))
+                                                    .border(1.dp, colors.border, RoundedCornerShape(6.dp))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    text = strings.formatPortionLabel(variant.portionFactor),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = colors.ink,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = Rupiah.format(variant.price),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = colors.ink,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Full-width Categories card directly below the 2x2 Bento Grid
+        item(key = "settings_categories") {
+            SettingsCrudAccordion(
+                title = strings.settingsCategoriesSection(uiState.categories.size),
+                accentColor = colors.yellow,
+                expanded = isExpanded("categories"),
+                onToggle = { toggleSection("categories") },
+                onAddClick = onAddCategory,
+                swipeHint = strings.settings.swipeHintDeleteOrArchive,
+            ) {
+                if (uiState.categories.isEmpty()) {
+                    Text(
+                        text = strings.settings.noCategoriesYet,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedInk,
+                    )
+                } else {
+                    uiState.categories.sortedByDescending { it.createdAt }.forEach { cat ->
+                        val kindLabel = if (cat.bookKind == BookKind.BUSINESS) strings.bookBusiness else strings.bookPersonal
+                        val subtitle = if (cat.isArchived) "$kindLabel (${strings.settings.archivedTag})" else kindLabel
+                        MemphisSwipeActionRow(
+                            onDelete = { onRequestDeleteCategory(cat) },
+                            deleteLabel = strings.settings.swipeDeleteLabel,
+                            onToggleArchive = { onToggleCategoryArchive(cat) },
+                            archiveLabel = if (cat.isArchived) {
+                                strings.settings.swipeActivateLabel
+                            } else {
+                                strings.settings.swipeArchiveLabel
+                            },
+                            isArchived = cat.isArchived,
+                        ) {
+                            SettingsCategoryRow(
+                                category = cat,
+                                subtitle = subtitle,
+                                onClick = { onEditCategory(cat) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 2: Smart Capture (2 compact side-by-side tiles)
+        item(key = "settings_section_capture") {
+            val isId = uiState.language == AppLanguage.ID
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (isId) "Tangkap Otomatis" else "Smart Capture",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = colors.ink,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SettingsBentoTile(
+                        title = "Gemini AI OCR",
+                        badge = if (uiState.hasGeminiApiKey) (if (isId) "Aktif" else "Connected") else (if (isId) "Lokal" else "Offline"),
+                        icon = MemphisIcon.Spark,
+                        accentColor = if (uiState.hasGeminiApiKey) colors.teal else colors.periwinkle,
+                        isExpanded = isExpanded("ai_gemini"),
+                        onClick = { toggleSection("ai_gemini") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SettingsBentoTile(
+                        title = if (isId) "Notif Otomatis" else "Auto-Capture",
+                        badge = if (uiState.notifCaptureEnabled) "ON" else "OFF",
+                        icon = MemphisIcon.Bills,
+                        accentColor = if (uiState.notifCaptureEnabled) colors.teal else colors.coral,
+                        isExpanded = isExpanded("notifications"),
+                        onClick = { toggleSection("notifications") },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        if (isExpanded("ai_gemini")) {
+            item(key = "settings_ai_gemini") {
+                GeminiSettingsCard(
+                    expanded = true,
+                    onToggle = { toggleSection("ai_gemini") },
+                    hasApiKey = uiState.hasGeminiApiKey,
+                    currentModel = uiState.geminiModel,
+                    availableModels = uiState.availableGeminiModels,
+                    isBusy = uiState.isBusy,
+                    onSave = onSaveGemini,
+                    onClear = onClearGemini,
+                    onTest = onTestGemini,
+                    onRefreshModels = onRefreshGeminiModels,
+                )
+            }
+        }
+
+        if (isExpanded("notifications")) {
+            item(key = "settings_notifications") {
+                NotificationSettingsCard(
+                    expanded = true,
+                    onToggle = { toggleSection("notifications") },
+                    captureEnabled = uiState.notifCaptureEnabled,
+                    allowlistPackages = uiState.notifAllowlistPackages,
+                    recentLogs = uiState.recentNotificationLogs,
+                    isBusy = uiState.isBusy,
+                    onToggleCapture = onToggleNotifCapture,
+                    onTogglePackage = onToggleNotifPackage,
+                    onSimulate = onSimulateNotifications,
+                )
+            }
+        }
+
+        // Section 3: Sync & System (developer / system tools at BOTTOM)
+        item(key = "settings_section_system") {
+            val isId = uiState.language == AppLanguage.ID
+            Text(
+                text = if (isId) "Sinkronisasi & Sistem" else "Sync & System",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                color = colors.ink,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+
+        if (BuildConfig.ENABLE_SHEETS_SYNC) {
+            item(key = "settings_sheets_sync") {
+                SheetsSyncAccordionCard(
+                    expanded = isExpanded("sheets_sync"),
+                    onToggle = { toggleSection("sheets_sync") },
+                    bridgeUrl = uiState.sheetsBridgeUrl,
+                    bridgeSecret = uiState.sheetsBridgeSecret,
+                    legacySheetUrl = uiState.legacySheetUrl,
+                    lastSyncAtMillis = uiState.lastSheetsSyncAtMillis,
+                    isSyncing = uiState.isSyncingSheets,
+                    onSaveConfig = onSaveSheetsConfig,
+                    onCopyScript = onCopyAppsScript,
+                    onSyncNow = onSyncSheetsNow,
+                    onImportLegacy = onImportLegacySheets,
+                    onOpenOnboarding = onOpenOnboarding,
+                )
+            }
+        }
+
+        item(key = "settings_backup") {
+            MemphisAccordionCard(
+                title = strings.settings.backupTitle,
+                summaryBadge = "JSON",
+                accentStripeColor = colors.teal,
+                expanded = isExpanded("backup"),
+                onToggle = { toggleSection("backup") },
+            ) {
+                Text(
+                    text = strings.settings.backupSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.mutedInk,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    MemphisButton(
+                        onClick = onExportBackup,
+                        enabled = !uiState.isBusy,
+                        containerColor = colors.yellow,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(strings.settings.exportJson, maxLines = 1)
+                    }
+                    MemphisButton(
+                        onClick = onRestoreBackup,
+                        enabled = !uiState.isBusy,
+                        containerColor = colors.teal,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(strings.settings.restoreJson, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        item(key = "settings_app_update") {
+            AppUpdateAccordionCard(
+                expanded = isExpanded("app_update"),
+                onToggle = { toggleSection("app_update") },
+                manifestUrl = uiState.updateManifestUrl,
+                updateState = uiState.updateState,
+                availableUpdate = uiState.availableUpdate,
+                isBusy = uiState.isBusy,
+                onSaveUrl = onSaveUpdateUrl,
+                onCheckForUpdate = onCheckForUpdate,
+                onDownloadUpdate = onDownloadUpdate,
+                onInstallApk = onInstallApk,
+            )
+        }
+
+        if (BuildConfig.ENABLE_DEV_PRESET) {
+            item(key = "settings_preset") {
+                MemphisAccordionCard(
+                    title = strings.settings.presetTitle,
+                    summaryBadge = "18 Des",
+                    accentStripeColor = colors.yellow,
+                    expanded = isExpanded("preset"),
+                    onToggle = { toggleSection("preset") },
+                ) {
+                    Text(
+                        text = strings.settings.presetSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedInk,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    MemphisButton(
+                        onClick = onRequestPreset,
+                        enabled = !uiState.isBusy,
+                        containerColor = colors.yellow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        MemphisVectorIcon(
+                            icon = MemphisIcon.Spark,
+                            tint = colors.onMemphisAccent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(strings.settings.presetButton)
+                    }
+                }
+            }
+        }
+    }
+
+        AnimatedVisibility(
+            visible = uiState.statusMessage != null,
+            enter = if (reducedMotion) {
+                fadeIn(tween(90))
+            } else {
+                slideInVertically(
+                    animationSpec = tween(240, easing = MemphisMotionSpecs.EmphasizedDecelerate),
+                    initialOffsetY = { -it },
+                ) + fadeIn(tween(180))
+            },
+            exit = if (reducedMotion) {
+                fadeOut(tween(90))
+            } else {
+                slideOutVertically(
+                    animationSpec = tween(180, easing = MemphisMotionSpecs.EmphasizedAccelerate),
+                    targetOffsetY = { -it },
+                ) + fadeOut(tween(140))
+            },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            val statusMsg = uiState.statusMessage ?: displayedStatus
+            if (statusMsg != null) {
+                MemphisCard(
+                    containerColor = if (statusMsg.isError) colors.coral else colors.teal,
+                    contentColor = colors.onMemphisAccent,
+                    cornerRadius = 16.dp,
+                    shadowOffset = 4.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    onClick = onDismissStatus,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        MemphisVectorIcon(
+                            icon = if (statusMsg.isError) MemphisIcon.Spark else MemphisIcon.Check,
+                            tint = colors.onMemphisAccent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = statusMsg.text,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.onMemphisAccent,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetsSyncAccordionCard(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    bridgeUrl: String,
+    bridgeSecret: String,
+    legacySheetUrl: String,
+    lastSyncAtMillis: Long,
+    isSyncing: Boolean,
+    onSaveConfig: (String, String, String) -> Unit,
+    onCopyScript: () -> Unit,
+    onSyncNow: (String?, String?) -> Unit,
+    onImportLegacy: (String?, String?, String?) -> Unit,
+    onOpenOnboarding: () -> Unit,
+) {
+    val colors = MemphisTheme.colors
+    val strings = MemphisTheme.strings
+    val textFieldColors = memphisTextFieldColors()
+    var urlDraft by remember(bridgeUrl) { mutableStateOf(bridgeUrl) }
+    var secretDraft by remember(bridgeSecret) { mutableStateOf(bridgeSecret) }
+    var legacyUrlDraft by remember(legacySheetUrl) { mutableStateOf(legacySheetUrl) }
+    var showGuide by remember { mutableStateOf(false) }
+
+    val badgeText = if (bridgeUrl.isNotBlank()) "ON" else "OFF"
+    val badgeBg = if (bridgeUrl.isNotBlank()) colors.teal else colors.periwinkle
+    val lastSyncLabel = if (lastSyncAtMillis > 0L) {
+        "${strings.sheetsSync.lastSyncPrefix} ${IndonesianFormatters.formatShortDateTime(lastSyncAtMillis, strings.language)}"
+    } else {
+        strings.sheetsSync.neverSynced
+    }
+
+    MemphisAccordionCard(
+        title = strings.sheetsSync.title,
+        subtitle = lastSyncLabel,
+        summaryBadge = badgeText,
+        summaryBadgeColor = badgeBg,
+        summaryBadgeTextColor = colors.onMemphisAccent,
+        accentStripeColor = colors.teal,
+        expanded = expanded,
+        onToggle = onToggle,
+    ) {
+        Text(
+            text = strings.sheetsSync.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.mutedInk,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = strings.sheetsSync.privacyNote,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = colors.ink,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedTextField(
+            value = urlDraft,
+            onValueChange = { urlDraft = it },
+            label = { Text(strings.sheetsSync.urlLabel) },
+            placeholder = { Text(strings.sheetsSync.urlPlaceholder) },
+            singleLine = true,
+            colors = textFieldColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = secretDraft,
+            onValueChange = { secretDraft = it },
+            label = { Text(strings.sheetsSync.secretLabel) },
+            placeholder = { Text(strings.sheetsSync.secretPlaceholder) },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            colors = textFieldColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = legacyUrlDraft,
+            onValueChange = { legacyUrlDraft = it },
+            label = { Text(strings.sheetsSync.legacyUrlLabel) },
+            placeholder = { Text(strings.sheetsSync.legacyUrlPlaceholder) },
+            singleLine = true,
+            colors = textFieldColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MemphisButton(
+                onClick = { onSaveConfig(urlDraft, secretDraft, legacyUrlDraft) },
+                enabled = !isSyncing,
+                containerColor = colors.yellow,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(strings.sheetsSync.saveConfigCta, maxLines = 1)
+            }
+            MemphisButton(
+                onClick = onCopyScript,
+                enabled = !isSyncing,
+                containerColor = colors.periwinkle,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(strings.sheetsSync.copyScriptCta, maxLines = 1)
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MemphisButton(
+                onClick = { onImportLegacy(urlDraft, secretDraft, legacyUrlDraft) },
+                enabled = !isSyncing,
+                containerColor = colors.coral,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    if (isSyncing) strings.sheetsSync.importingLegacyLabel else strings.sheetsSync.importLegacyCta,
+                    maxLines = 1,
+                )
+            }
+            MemphisButton(
+                onClick = { onSyncNow(urlDraft, secretDraft) },
+                enabled = !isSyncing,
+                containerColor = colors.teal,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    if (isSyncing) strings.sheetsSync.syncingLabel else strings.sheetsSync.syncNowCta,
+                    maxLines = 1,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MemphisChip(
+                selected = showGuide,
+                onClick = { showGuide = !showGuide },
+                label = strings.sheetsSync.guideTitle,
+                selectedColor = colors.yellow,
+            )
+            MemphisChip(
+                selected = false,
+                onClick = onOpenOnboarding,
+                label = strings.onboarding.reopenFromSettingsCta,
+                unselectedColor = colors.surface,
+            )
+        }
+        AnimatedVisibility(visible = showGuide) {
+            Text(
+                text = strings.sheetsSync.guideSteps,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedInk,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppUpdateAccordionCard(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    manifestUrl: String,
+    updateState: UpdateDownloadState,
+    availableUpdate: id.kasaku.app.update.UpdateManifest?,
+    isBusy: Boolean,
+    onSaveUrl: (String) -> Unit,
+    onCheckForUpdate: (String?) -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallApk: (File) -> Unit,
+) {
+    val colors = MemphisTheme.colors
+    val strings = MemphisTheme.strings
+    val textFieldColors = memphisTextFieldColors()
+    var urlDraft by remember(manifestUrl) { mutableStateOf(manifestUrl) }
+
+    val badgeText = if (availableUpdate != null) {
+        strings.settings.updateBadgeLatest
+    } else {
+        "v${BuildConfig.VERSION_NAME}"
+    }
+    val badgeBg = if (availableUpdate != null) colors.teal else colors.yellow
+
+    MemphisAccordionCard(
+        title = strings.settings.updateTitle,
+        subtitle = "v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
+        summaryBadge = badgeText,
+        summaryBadgeColor = badgeBg,
+        summaryBadgeTextColor = colors.onMemphisAccent,
+        accentStripeColor = colors.teal,
+        expanded = expanded,
+        onToggle = onToggle,
+    ) {
+        Text(
+            text = strings.settings.updateSubtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.mutedInk,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedTextField(
+            value = urlDraft,
+            onValueChange = { urlDraft = it },
+            label = { Text(strings.settings.updateUrlLabel) },
+            placeholder = { Text(strings.settings.updateUrlPlaceholder) },
+            singleLine = true,
+            colors = textFieldColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MemphisButton(
+                onClick = { onSaveUrl(urlDraft) },
+                enabled = !isBusy,
+                containerColor = colors.yellow,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = strings.settings.updateSaveUrl,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                )
+            }
+            MemphisButton(
+                onClick = { onCheckForUpdate(urlDraft) },
+                enabled = !isBusy && urlDraft.isNotBlank(),
+                containerColor = colors.teal,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = strings.settings.updateCheckCta,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                )
+            }
+        }
+
+        if (updateState is UpdateDownloadState.Checking) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = strings.settings.updateChecking,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                color = colors.ink,
+            )
+        }
+
+        if (availableUpdate != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surfaceElevated)
+                    .border(1.5.dp, colors.border, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "${strings.settings.updateAvailablePrefix} v${availableUpdate.versionName}",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                    color = colors.ink,
+                )
+                if (availableUpdate.changelog.isNotBlank()) {
+                    Text(
+                        text = availableUpdate.changelog.take(260),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedInk,
+                    )
+                }
+                when (updateState) {
+                    is UpdateDownloadState.Downloading -> {
+                        Text(
+                            text = "${strings.settings.updateDownloadingPrefix} (${updateState.progressPercent}%)",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.ink,
+                        )
+                        MemphisProgressBar(
+                            progress = updateState.progressPercent / 100f,
+                            fillColor = colors.teal,
+                            height = 14.dp,
+                        )
+                    }
+                    is UpdateDownloadState.ReadyToInstall -> {
+                        MemphisButton(
+                            onClick = { onInstallApk(updateState.apkFile) },
+                            containerColor = colors.teal,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = strings.settings.updateInstallCta,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            )
+                        }
+                    }
+                    is UpdateDownloadState.PermissionRequired -> {
+                        Text(
+                            text = strings.settings.updatePermissionNeeded,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                            color = memphisDestructiveInk(),
+                        )
+                        MemphisButton(
+                            onClick = onDownloadUpdate,
+                            enabled = !isBusy,
+                            containerColor = colors.yellow,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(strings.settings.updateInstallCta)
+                        }
+                    }
+                    else -> {
+                        MemphisButton(
+                            onClick = onDownloadUpdate,
+                            enabled = !isBusy,
+                            containerColor = colors.teal,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = strings.settings.updateDownloadCta,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun GeminiSettingsCard(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    hasApiKey: Boolean,
+    currentModel: String,
+    availableModels: List<String>,
+    isBusy: Boolean,
+    onSave: (String, String) -> Unit,
+    onClear: () -> Unit,
+    onTest: (String, String) -> Unit,
+    onRefreshModels: (String) -> Unit,
+) {
+    val colors = MemphisTheme.colors
+    val strings = MemphisTheme.strings
+    val textFieldColors = memphisTextFieldColors()
+    var keyDraft by remember { mutableStateOf("") }
+    var modelDraft by remember(currentModel) { mutableStateOf(currentModel) }
+
+    LaunchedEffect(currentModel) {
+        modelDraft = currentModel
+    }
+
+    MemphisAccordionCard(
+        title = strings.capture.aiSettingsTitle,
+        summaryBadge = if (hasApiKey) strings.capture.aiStatusConfigured else strings.capture.aiStatusLocalOcr,
+        summaryBadgeColor = if (hasApiKey) colors.teal else colors.yellow,
+        summaryBadgeTextColor = colors.onMemphisAccent,
+        accentStripeColor = colors.yellow,
+        expanded = expanded,
+        onToggle = onToggle,
+    ) {
+        Text(
+            text = strings.capture.aiSettingsSubtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.mutedInk,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedTextField(
+            value = keyDraft,
+            onValueChange = { keyDraft = it },
+            label = { Text(strings.capture.aiApiKeyLabel) },
+            placeholder = { Text(strings.capture.aiApiKeyPlaceholder) },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            colors = textFieldColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedTextField(
+            value = modelDraft,
+            onValueChange = { modelDraft = it },
+            label = { Text(strings.capture.aiModelLabel) },
+            singleLine = true,
+            colors = textFieldColors,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val chips = availableModels.ifEmpty { id.kasaku.app.ingest.ai.GeminiExtractionService.PRESET_MODELS }.take(6)
+            chips.forEach { preset ->
+                MemphisChip(
+                    selected = modelDraft.trim().equals(preset, ignoreCase = true),
+                    onClick = { modelDraft = preset },
+                    label = preset,
+                    selectedColor = colors.yellow,
+                    unselectedColor = colors.surface,
+                )
+            }
+            if (hasApiKey || keyDraft.isNotBlank()) {
+                MemphisChip(
+                    selected = false,
+                    onClick = { onRefreshModels(keyDraft) },
+                    label = if (strings.language == AppLanguage.ID) "Cek Model Aktif" else "Fetch Models",
+                    unselectedColor = colors.periwinkle,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MemphisButton(
+                onClick = {
+                    onSave(keyDraft, modelDraft)
+                    keyDraft = ""
+                },
+                enabled = !isBusy,
+                containerColor = colors.teal,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = strings.capture.aiSaveKey,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                )
+            }
+            MemphisButton(
+                onClick = { onTest(keyDraft, modelDraft) },
+                enabled = !isBusy && (hasApiKey || keyDraft.isNotBlank()),
+                containerColor = colors.yellow,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    text = strings.capture.aiTestConnection,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                )
+            }
+        }
+        if (hasApiKey) {
+            Spacer(modifier = Modifier.height(8.dp))
+            TextButton(
+                onClick = onClear,
+                enabled = !isBusy,
+                colors = ButtonDefaults.textButtonColors(contentColor = memphisDestructiveInk()),
+            ) {
+                Text(
+                    text = strings.capture.aiClearKey,
+                    color = memphisDestructiveInk(),
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = strings.capture.aiPrivacyNote,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.mutedInk,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NotificationSettingsCard(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    captureEnabled: Boolean,
+    allowlistPackages: Set<String>,
+    recentLogs: List<NotificationLogEntity>,
+    isBusy: Boolean,
+    onToggleCapture: (Boolean) -> Unit,
+    onTogglePackage: (String) -> Unit,
+    onSimulate: () -> Unit,
+) {
+    val context = LocalContext.current
+    val colors = MemphisTheme.colors
+    val strings = MemphisTheme.strings
+
+    var listenerEnabled by remember {
+        mutableStateOf(
+            NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName),
+        )
+    }
+    var postPermissionGranted by remember {
+        mutableStateOf(DraftNotificationHelper.hasPostPermission(context))
+    }
+    var showGuide by remember { mutableStateOf(false) }
+    var showLogs by remember { mutableStateOf(false) }
+
+    val postPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        postPermissionGranted = granted || DraftNotificationHelper.hasPostPermission(context)
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        listenerEnabled = NotificationManagerCompat
+            .getEnabledListenerPackages(context)
+            .contains(context.packageName)
+        postPermissionGranted = DraftNotificationHelper.hasPostPermission(context)
+    }
+
+    MemphisAccordionCard(
+        title = strings.capture.notifTitle,
+        summaryBadge = if (listenerEnabled) strings.capture.notifPermissionOn else strings.capture.notifPermissionOff,
+        summaryBadgeColor = if (listenerEnabled) colors.teal else colors.coral,
+        summaryBadgeTextColor = colors.onMemphisAccent,
+        accentStripeColor = colors.periwinkle,
+        expanded = expanded,
+        onToggle = onToggle,
+    ) {
+        Text(
+            text = strings.capture.notifSubtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.mutedInk,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+
+        MemphisButton(
+            onClick = {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
+            },
+            containerColor = colors.yellow,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = strings.capture.notifOpenListenerSettings,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+            )
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Spacer(modifier = Modifier.height(8.dp))
+            if (postPermissionGranted) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(colors.teal)
+                        .border(1.5.dp, colors.border, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = strings.capture.notifPostPermissionGranted,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = colors.onMemphisAccent,
+                    )
+                }
+            } else {
+                MemphisButton(
+                    onClick = {
+                        postPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    },
+                    containerColor = colors.coral,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = strings.capture.notifRequestPostPermission,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.surfaceElevated)
+                .border(1.5.dp, colors.border, RoundedCornerShape(12.dp))
+                .clickable { showGuide = !showGuide }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = strings.capture.notifRestrictedGuideTitle,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = colors.ink,
+                modifier = Modifier.weight(1f),
+            )
+            MemphisVectorIcon(
+                icon = MemphisIcon.ArrowRight,
+                tint = colors.ink,
+                modifier = Modifier
+                    .size(18.dp)
+                    .rotate(if (showGuide) 90f else 0f),
+            )
+        }
+        AnimatedVisibility(visible = showGuide) {
+            Text(
+                text = strings.capture.notifRestrictedGuideSteps,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedInk,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, start = 4.dp, end = 4.dp),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        MemphisChip(
+            selected = captureEnabled,
+            onClick = { onToggleCapture(!captureEnabled) },
+            label = strings.capture.notifEnableSwitch,
+            selectedColor = colors.yellow,
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = strings.capture.notifAllowlistTitle,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = colors.ink,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            NotificationParserRegistry.supportedPackages.forEach { (pkg, label) ->
+                MemphisChip(
+                    selected = pkg in allowlistPackages,
+                    onClick = { onTogglePackage(pkg) },
+                    label = label,
+                    selectedColor = colors.teal,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        MemphisButton(
+            onClick = onSimulate,
+            enabled = !isBusy,
+            containerColor = colors.teal,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = strings.capture.notifSimulateCta,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.surfaceElevated)
+                .border(1.5.dp, colors.border, RoundedCornerShape(12.dp))
+                .clickable { showLogs = !showLogs }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "${strings.capture.notifLogsTitle} (${recentLogs.size})",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = colors.ink,
+                modifier = Modifier.weight(1f),
+            )
+            MemphisVectorIcon(
+                icon = MemphisIcon.ArrowRight,
+                tint = colors.ink,
+                modifier = Modifier
+                    .size(18.dp)
+                    .rotate(if (showLogs) 90f else 0f),
+            )
+        }
+        AnimatedVisibility(visible = showLogs) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (recentLogs.isEmpty()) {
+                    Text(
+                        text = strings.capture.notifLogsEmpty,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedInk,
+                    )
+                } else {
+                    recentLogs.take(20).forEach { log ->
+                        val isParsed = log.parsedTxId != null
+                        val statusLabel = if (isParsed) "DRAFT" else (log.ignoredReason ?: "SKIPPED")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surfaceElevated)
+                                .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${log.title.ifBlank { log.packageName }}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (log.text.isNotBlank()) {
+                                    Text(
+                                        text = log.text,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.mutedInk,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isParsed) colors.teal else colors.yellow)
+                                    .border(1.dp, colors.border, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = colors.onMemphisAccent,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsBentoTile(
+    title: String,
+    badge: String,
+    icon: MemphisIcon,
+    accentColor: androidx.compose.ui.graphics.Color,
+    isExpanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MemphisTheme.colors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.surface)
+            .border(
+                width = if (isExpanded) 2.5.dp else 1.5.dp,
+                color = if (isExpanded) accentColor else colors.border,
+                shape = RoundedCornerShape(16.dp),
+            )
+            .clickable(onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .background(accentColor),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(accentColor)
+                    .border(1.5.dp, colors.border, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                MemphisVectorIcon(
+                    icon = icon,
+                    tint = colors.onMemphisAccent,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    color = colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.mutedInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            MemphisVectorIcon(
+                icon = MemphisIcon.ArrowRight,
+                tint = colors.mutedInk,
+                modifier = Modifier
+                    .size(16.dp)
+                    .rotate(if (isExpanded) 90f else 0f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsCrudAccordion(
+    title: String,
+    accentColor: androidx.compose.ui.graphics.Color,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onAddClick: () -> Unit,
+    swipeHint: String,
+    addEnabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val colors = MemphisTheme.colors
+    val strings = MemphisTheme.strings
+    MemphisAccordionCard(
+        title = title,
+        accentStripeColor = accentColor,
+        expanded = expanded,
+        onToggle = onToggle,
+        headerTrailing = {
+            MemphisChip(
+                selected = true,
+                enabled = addEnabled,
+                onClick = onAddClick,
+                label = strings.actionAdd,
+                selectedColor = accentColor,
+            )
+        },
+    ) {
+        Text(
+            text = swipeHint,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.mutedInk,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsItemRow(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val colors = MemphisTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.surfaceElevated)
+            .border(1.5.dp, colors.border, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedInk,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        MemphisVectorIcon(
+            icon = MemphisIcon.ArrowRight,
+            tint = colors.ink,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingsCategoryRow(
+    category: Category,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    val colors = MemphisTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.surfaceElevated)
+            .border(1.5.dp, colors.border, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        CategoryGlyph(
+            iconKey = category.iconKey,
+            colorKey = category.colorKey,
+            size = 34.dp,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = category.name,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedInk,
+            )
+        }
+        MemphisVectorIcon(
+            icon = MemphisIcon.ArrowRight,
+            tint = colors.ink,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
