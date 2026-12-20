@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Kasaku</string>
+    <string name="widget_quick_action_label">Kasaku Quick Action</string>
+    <string name="widget_quick_action_desc">Total bulan ini plus tombol cepat Scan Struk dan Tulis Transaksi</string>
+    <string name="widget_daily_chart_label">Kasaku Grafik Harian</string>
+    <string name="widget_daily_chart_desc">Grafik pengeluaran 7 hari terakhir dan tombol cepat</string>
+    <string name="widget_pie_dashboard_label">Kasaku Pie Dashboard</string>
+    <string name="widget_pie_dashboard_desc">Grafik Pie kategori, tren harian, Scan Struk, dan Tulis Transaksi</string>
+</resources>
