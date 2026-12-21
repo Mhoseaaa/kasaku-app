@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Yellow coin shadow -->
+    <path
+        android:fillColor="#141414"
+        android:pathData="M62,27 A11,11 0 1,1 61.99,27 Z" />
+
+    <!-- Yellow coin peeking from wallet top -->
+    <path
+        android:fillColor="#FFD23F"
+        android:strokeColor="#141414"
+        android:strokeWidth="3"
+        android:pathData="M59,25 A11,11 0 1,1 58.99,25 Z" />
+
+    <!-- Inner mark on coin -->
+    <path
+        android:strokeColor="#141414"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M59,31 L59,40" />
+
+    <!-- Memphis hard shadow behind wallet -->
+    <path
+        android:fillColor="#141414"
+        android:pathData="M35,41 L75,41 Q82,41 82,48 L82,73 Q82,80 75,80 L35,80 Q28,80 28,73 L28,48 Q28,41 35,41 Z" />
+
+    <!-- Teal folded wallet body -->
+    <path
+        android:fillColor="#2EC4B6"
+        android:strokeColor="#141414"
+        android:strokeWidth="3"
+        android:strokeLineJoin="round"
+        android:pathData="M32,38 L72,38 Q79,38 79,45 L79,70 Q79,77 72,77 L32,77 Q25,77 25,70 L25,45 Q25,38 32,38 Z" />
+
+    <!-- Wallet top fold crease -->
+    <path
+        android:strokeColor="#141414"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M26,45 L78,45" />
+
+    <!-- Wallet clasp flap -->
+    <path
+        android:fillColor="#3CD4C5"
+        android:strokeColor="#141414"
+        android:strokeWidth="3"
+        android:strokeLineJoin="round"
+        android:pathData="M58,52 L81,52 L81,66 L58,66 Q51,66 51,59 Q51,52 58,52 Z" />
+
+    <!-- Coral clasp dot -->
+    <path
+        android:fillColor="#FF6B9D"
+        android:strokeColor="#141414"
+        android:strokeWidth="2.5"
+        android:pathData="M59,55 A4,4 0 1,1 58.99,55 Z" />
+</vector>
